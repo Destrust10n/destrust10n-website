@@ -67,12 +67,9 @@ CREATE POLICY "Service Role Full Access" ON public.inquiries
   USING (true)
   WITH CHECK (true);
 
--- Policy 2: Allow anonymous insert via API if configured
+-- Do not allow anonymous direct inserts. Production submissions go through
+-- the server-side API, which uses the service-role key.
 DROP POLICY IF EXISTS "Anon Insert Only" ON public.inquiries;
-CREATE POLICY "Anon Insert Only" ON public.inquiries
-  FOR INSERT
-  TO anon
-  WITH CHECK (true);
 
 -- (Notice: No public SELECT policy exists on public.inquiries, ensuring public visitors cannot read inquiries)
 
