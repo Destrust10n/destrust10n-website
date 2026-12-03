@@ -312,22 +312,23 @@ async function updateStoredEmailStatus(
 
   if (provider === 'filesystem' && isLocalDevelopment) {
     try {
-    const targetDir = path.resolve(process.cwd(), 'server/data');
-    const filePath = path.join(targetDir, 'inquiries.json');
-    if (fs.existsSync(filePath)) {
-      const list = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      const index = list.findIndex((i: any) => i.id === inquiryId);
-      if (index !== -1) {
-        list[index] = {
-          ...list[index],
-          emailStatus,
-          emailError: result.success ? null : (result.error || null),
-          emailAttempts: 1,
-          emailLastAttemptAt: nowIso,
-          emailRecipient: result.recipient,
-          ...(result.success && result.sentAt ? { emailSentAt: result.sentAt } : {}),
-        };
-        fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+      const targetDir = path.resolve(process.cwd(), 'server/data');
+      const filePath = path.join(targetDir, 'inquiries.json');
+      if (fs.existsSync(filePath)) {
+        const list = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        const index = list.findIndex((i: any) => i.id === inquiryId);
+        if (index !== -1) {
+          list[index] = {
+            ...list[index],
+            emailStatus,
+            emailError: result.success ? null : (result.error || null),
+            emailAttempts: 1,
+            emailLastAttemptAt: nowIso,
+            emailRecipient: result.recipient,
+            ...(result.success && result.sentAt ? { emailSentAt: result.sentAt } : {}),
+          };
+          fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+        }
       }
     } catch {
       console.error('[DESTRUST10N Storage] Local email status update failed.');
