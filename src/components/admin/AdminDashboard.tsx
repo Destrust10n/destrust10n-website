@@ -60,6 +60,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onClose }) => {
   const [selectedInquiry, setSelectedInquiry] = useState<StoredInquiry | null>(null);
   const [filterStatus, setFilterStatus] = useState<'all' | 'new' | 'reviewed' | 'closed'>('all');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionIsError, setActionIsError] = useState(false);
   const [isRetryingEmail, setIsRetryingEmail] = useState(false);
 
   // Fetch inquiries and availability
@@ -67,6 +68,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onClose }) => {
     if (!token) return;
     setLoadingData(true);
     setActionMessage(null);
+    setActionIsError(false);
 
     try {
       const res = await fetch('/api/admin?action=inquiries', {
@@ -81,15 +83,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onClose }) => {
         return;
       }
 
-      if (res.ok) {
-        const json = await res.json();
-        setInquiries(json.inquiries || []);
-        if (json.availability) {
-          setAvailability(json.availability);
-        }
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || `Unable to load inbox (HTTP ${res.status}).`);
+      }
+      setInquiries(json.inquiries);
+      if (json.availability) {
+        setAvailability(json.availability);
       }
     } catch (err) {
-      console.error('[Admin] Failed to load inquiries:', err);
+      setActionIsError(true);
+      setActionMessage(err instanceof Error ? err.message : 'Unable to load the inquiry inbox. Retry after checking storage configuration.');
     } finally {
       setLoadingData(false);
     }
@@ -155,32 +159,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onClose }) => {
         body: JSON.stringify({ inquiryId, status }),
       });
 
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setActionMessage(
-          status === 'closed'
-            ? `Inquiry marked as Closed. Today's availability automatically updated to UNAVAILABLE (One Day, One Work active).`
-            : `Inquiry marked as Reviewed.`
-        );
-
-        // Update local inquiry list
-        setInquiries((prev) =>
-          prev.map((inq) => (inq.id === inquiryId ? { ...inq, status } : inq))
-        );
-
-        if (selectedInquiry?.id === inquiryId) {
-          setSelectedInquiry((prev) => (prev ? { ...prev, status } : null));
-        }
-
-        if (data.availability) {
-          setAvailability(data.availability);
-        }
-
-        // Emit public event so availability badges on page update immediately
-        window.dispatchEvent(new Event('availability-updated'));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || `Unable to save inquiry status (HTTP ${res.status}).`);
       }
+      setActionMessage(
+        status === 'closed'
+          ? `Inquiry marked as Closed. Today's availability automatically updated to UNAVAILABLE (One Day, One Work active).`
+          : `Inquiry marked as Reviewed.`
+      );
+      setActionIsError(false);
+
+      // Update local inquiry list only after the server confirms the write.
+      setInquiries((prev) =>
+        prev.map((inq) => (inq.id === inquiryId ? { ...inq, status } : inq))
+      );
+
+      if (selectedInquiry?.id === inquiryId) {
+        setSelectedInquiry((prev) => (prev ? { ...prev, status } : null));
+      }
+
+      if (data.availability) {
+        setAvailability(data.availability);
+      }
+
+      // Emit public event so availability badges on page update immediately
+      window.dispatchEvent(new Event('availability-updated'));
     } catch (err) {
-      console.error('[Admin] Error updating status:', err);
+      setActionIsError(true);
+      setActionMessage(err instanceof Error ? err.message : 'The inquiry status could not be saved. Retry after checking storage configuration.');
     }
   };
 
@@ -432,9 +439,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onClose }) => {
 
         {/* Banner: Action Feedback */}
         {actionMessage && (
-          <div className="p-4 rounded-2xl bg-[#00E5FF]/10 border border-[#00E5FF]/30 text-xs font-mono text-[#00E5FF] flex items-center justify-between animate-in fade-in">
+          <div
+            role={actionIsError ? 'alert' : 'status'}
+            className={`p-4 rounded-2xl border text-xs font-mono flex items-center justify-between animate-in fade-in ${
+              actionIsError
+                ? 'bg-red-950/40 border-red-500/50 text-red-200'
+                : 'bg-[#00E5FF]/10 border-[#00E5FF]/30 text-[#00E5FF]'
+            }`}
+          >
             <div className="flex items-center gap-2.5">
-              <CheckCircle className="w-4 h-4 flex-shrink-0" />
+              {actionIsError
+                ? <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                : <CheckCircle className="w-4 h-4 flex-shrink-0" />}
               <span>{actionMessage}</span>
             </div>
             <button onClick={() => setActionMessage(null)} className="text-[#929AA5] hover:text-white">✕</button>

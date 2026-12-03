@@ -252,13 +252,22 @@ export async function handleContactRequest(req: ApiRequest, res: ApiResponse): P
       status: 'new',
     };
 
-    // 11. Multi-Store Persistent Storage
-    await persistInquiry(inquiryRecord);
+    // 11. Persist before reporting success.
+    const persistence = await persistInquiry(inquiryRecord);
+    if (!persistence.stored) {
+      res.status(503).json({
+        success: false,
+        message: 'Your inquiry was not saved. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and apply the inquiries database migration before submitting again. Your form details are still available to retry.',
+      });
+      return;
+    }
 
     // 12. Safe Success Response
     res.status(200).json({
       success: true,
-      message: 'Your project inquiry has been securely received by DESTRUST10N.',
+      message: persistence.emailDispatched
+        ? 'Your project inquiry was saved to the admin inbox and a studio alert email was sent.'
+        : 'Your project inquiry was saved to the admin inbox, but the studio alert email was not sent. No email retry is queued.',
       inquiryId,
       timestamp: new Date().toLocaleDateString('en-US', {
         month: 'short',

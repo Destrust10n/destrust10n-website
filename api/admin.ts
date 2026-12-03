@@ -8,6 +8,17 @@ import path from 'path';
 // Admin access stays disabled unless a strong server-side secret is configured.
 const ADMIN_SECRET = (process.env.ADMIN_SECRET_KEY || process.env.ADMIN_PASSWORD)?.trim();
 const ADMIN_SECRET_CONFIGURED = Boolean(ADMIN_SECRET && ADMIN_SECRET.length >= 32);
+const isLocalDevelopment = process.env.NODE_ENV !== 'production'
+  && !process.env.VERCEL
+  && !process.env.AWS_LAMBDA_FUNCTION_NAME;
+
+function readLocalInquiries(): any[] {
+  const filePath = path.join(path.resolve(process.cwd(), 'server/data'), 'inquiries.json');
+  if (!fs.existsSync(filePath)) return [];
+  const inquiries = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  if (!Array.isArray(inquiries)) throw new Error('Local inquiry store is invalid.');
+  return inquiries;
+}
 
 /**
  * Creates a signed cryptographic token with a 24-hour expiration
@@ -123,7 +134,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)?.trim();
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
   // 2. ACTION: GET INQUIRIES
   if (action === 'inquiries' || (req.method === 'GET' && !action)) {
@@ -140,24 +151,44 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           },
         });
 
-        if (queryRes.ok) {
-          inquiries = await queryRes.json();
+        if (!queryRes.ok) {
+          console.error(`[DESTRUST10N Admin] Supabase inquiry read failed with HTTP ${queryRes.status}.`);
+          res.status(502).json({
+            success: false,
+            message: 'The inquiry inbox could not be loaded from Supabase. Check the service-role credential and database migration, then retry.',
+          });
+          return;
         }
-      } catch (err) {
-        console.warn('[DESTRUST10N Admin] Supabase query failed, falling back:', err);
+        inquiries = await queryRes.json();
+        if (!Array.isArray(inquiries)) throw new Error('Unexpected Supabase inquiry response.');
+      } catch {
+        console.error('[DESTRUST10N Admin] Supabase inquiry read request failed.');
+        res.status(502).json({
+          success: false,
+          message: 'The inquiry inbox could not be loaded from Supabase. Check the service-role credential and database migration, then retry.',
+        });
+        return;
       }
     }
 
-    // Local / Serverless /tmp Fallback
-    if (inquiries.length === 0) {
+    // Filesystem storage is a local-development-only inbox.
+    if (!supabaseUrl || !supabaseKey) {
+      if (!isLocalDevelopment) {
+        res.status(503).json({
+          success: false,
+          message: 'The inquiry inbox is unavailable until SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are configured.',
+        });
+        return;
+      }
       try {
-        const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-        const targetDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'server/data');
-        const filePath = path.join(targetDir, 'inquiries.json');
-        if (fs.existsSync(filePath)) {
-          inquiries = JSON.parse(fs.readFileSync(filePath, 'utf-8')).reverse();
-        }
-      } catch {}
+        inquiries = readLocalInquiries().reverse();
+      } catch {
+        res.status(500).json({
+          success: false,
+          message: 'The local inquiry inbox could not be read. Check server/data/inquiries.json and retry.',
+        });
+        return;
+      }
     }
 
     const availability = await resolveAvailability();
@@ -177,7 +208,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
 
     const { inquiryId, status } = body || {};
-    if (!inquiryId || !['new', 'reviewed', 'closed'].includes(status)) {
+    if (typeof inquiryId !== 'string' || !inquiryId || !['new', 'reviewed', 'closed'].includes(status)) {
       res.status(400).json({ success: false, message: 'Invalid inquiryId or status.' });
       return;
     }
@@ -194,7 +225,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     // Update in Supabase
     if (supabaseUrl && supabaseKey) {
       try {
-        await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/inquiries?id=eq.${inquiryId}`, {
+        const updateRes = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/inquiries?id=eq.${encodeURIComponent(inquiryId)}&select=id`, {
           method: 'PATCH',
           headers: {
             apikey: supabaseKey,
@@ -204,30 +235,63 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           },
           body: JSON.stringify(updatePayload),
         });
-      } catch (err) {
-        console.warn('[DESTRUST10N Admin] Supabase update failed:', err);
+        if (!updateRes.ok) {
+          console.error(`[DESTRUST10N Admin] Supabase status update failed with HTTP ${updateRes.status}.`);
+          res.status(502).json({
+            success: false,
+            message: 'The inquiry status could not be saved to Supabase. Check the service-role credential and database migration, then retry.',
+          });
+          return;
+        }
+        const updatedRows = await updateRes.json();
+        if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+          res.status(404).json({ success: false, message: 'The inquiry was not found; no status was changed.' });
+          return;
+        }
+      } catch {
+        console.error('[DESTRUST10N Admin] Supabase status update request failed.');
+        res.status(502).json({
+          success: false,
+          message: 'The inquiry status could not be saved to Supabase. Check the service-role credential and database migration, then retry.',
+        });
+        return;
       }
     }
 
-    // Update in Local / tmp
-    try {
-      const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-      const targetDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'server/data');
-      const filePath = path.join(targetDir, 'inquiries.json');
-      if (fs.existsSync(filePath)) {
-        const list = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-        const index = list.findIndex((inq: any) => inq.id === inquiryId);
-        if (index !== -1) {
-          list[index] = {
-            ...list[index],
-            status,
-            ...(status === 'reviewed' ? { reviewedAt: nowIso } : {}),
-            ...(status === 'closed' ? { closedAt: nowIso, closedDateKolkata: dateKolkata } : {}),
-          };
-          fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
-        }
+    if (!supabaseUrl || !supabaseKey) {
+      if (!isLocalDevelopment) {
+        res.status(503).json({
+          success: false,
+          message: 'Inquiry status updates are unavailable until SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are configured.',
+        });
+        return;
       }
-    } catch {}
+      try {
+        const inquiries = readLocalInquiries();
+        const index = inquiries.findIndex((inquiry) => inquiry.id === inquiryId);
+        if (index === -1) {
+          res.status(404).json({ success: false, message: 'The inquiry was not found; no status was changed.' });
+          return;
+        }
+        inquiries[index] = {
+          ...inquiries[index],
+          status,
+          ...(status === 'reviewed' ? { reviewedAt: nowIso } : {}),
+          ...(status === 'closed' ? { closedAt: nowIso, closedDateKolkata: dateKolkata } : {}),
+        };
+        fs.writeFileSync(
+          path.join(path.resolve(process.cwd(), 'server/data'), 'inquiries.json'),
+          JSON.stringify(inquiries, null, 2),
+          'utf-8',
+        );
+      } catch {
+        res.status(500).json({
+          success: false,
+          message: 'The local inquiry status could not be saved. Check server/data/inquiries.json and retry.',
+        });
+        return;
+      }
+    }
 
     const updatedAvailability = await resolveAvailability();
     res.status(200).json({
