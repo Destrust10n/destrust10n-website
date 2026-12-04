@@ -144,6 +144,7 @@ Apply these migrations to the same Supabase project, in order, before deploying:
 
 1. [`supabase/migrations/20261109000000_create_inquiries_table.sql`](supabase/migrations/20261109000000_create_inquiries_table.sql) creates the inquiries table and its row-level security policy.
 2. [`supabase/migrations/20261204000000_grant_service_role_table_access.sql`](supabase/migrations/20261204000000_grant_service_role_table_access.sql) grants the server-side service role the table privileges required by the contact API and admin inbox. RLS policies do not grant SQL table privileges by themselves.
+3. [`supabase/migrations/20261204010000_restrict_public_table_privileges.sql`](supabase/migrations/20261204010000_restrict_public_table_privileges.sql) removes excess public table privileges, including table truncation, while retaining public read-only availability.
 
 Admin access also requires `ADMIN_SECRET_KEY` to be a randomly generated secret with at least 32 characters. Without the database credentials or migration, submissions are rejected with an actionable error and remain in the form for retry; production never treats logs or temporary files as saved inquiries.
 
