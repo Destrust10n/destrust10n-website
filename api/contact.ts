@@ -502,7 +502,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         success: false,
         message: isLocalDevelopment && !process.env.SUPABASE_URL?.trim()
           ? 'Local inquiry storage is unavailable. Check that the project can write to server/data/inquiries.json, or configure Supabase with SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.'
-          : 'Your inquiry was not saved. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and apply supabase/migrations/20261109000000_create_inquiries_table.sql before submitting again. Your form details are still available to retry.',
+          : 'Your inquiry was not saved. Confirm the production Supabase credentials and apply the inquiries-table and service-role-permissions migrations to the same project. Your form details are still available to retry.',
       });
       return;
     }
