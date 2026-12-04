@@ -124,7 +124,7 @@ export async function sendInquiryEmail(inquiry: InquiryEmailData): Promise<Email
   if (!resendApiKey) {
     const errorMsg = 'RESEND_API_KEY is not configured in environment variables.';
     const diagnostic = 'Configure RESEND_API_KEY in Vercel Project Settings -> Environment Variables.';
-    console.warn(`[DESTRUST10N Mailer] Email dispatch skipped: ${errorMsg}`);
+    console.warn('[DESTRUST10N Mailer] Email dispatch skipped because RESEND_API_KEY is not configured.');
     return {
       success: false,
       provider: 'none',
@@ -143,7 +143,7 @@ export async function sendInquiryEmail(inquiry: InquiryEmailData): Promise<Email
     const emailHtml = buildInquiryEmailHtml(inquiry);
     const subject = `[DESTRUST10N Inquiry] ${inquiry.name} — ${inquiry.projectType} (${inquiry.budget})`;
 
-    console.log(`[DESTRUST10N Mailer] Attempting delivery via Resend API to: ${recipient} (From: ${fromAddress})`);
+    console.log('[DESTRUST10N Mailer] Attempting email delivery via Resend API.');
 
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -170,7 +170,7 @@ export async function sendInquiryEmail(inquiry: InquiryEmailData): Promise<Email
 
     // 1. Success response (HTTP 200 or 201 with Resend ID)
     if (response.ok && responseJson?.id) {
-      console.log(`[DESTRUST10N Mailer] Notification successfully accepted by Resend (Message ID: ${responseJson.id}) for ${recipient}.`);
+      console.log('[DESTRUST10N Mailer] Notification email accepted by Resend.');
       return {
         success: true,
         provider: 'resend',
@@ -195,7 +195,7 @@ export async function sendInquiryEmail(inquiry: InquiryEmailData): Promise<Email
       diagnostic = `Resend Validation Error: ${responseJson?.message || 'Invalid payload fields.'}`;
     }
 
-    console.warn(`[DESTRUST10N Mailer] Email dispatch failed: ${parsedError}. Diagnostic: ${diagnostic}`);
+    console.warn(`[DESTRUST10N Mailer] Email dispatch failed with HTTP ${response.status}.`);
 
     return {
       success: false,
@@ -204,13 +204,12 @@ export async function sendInquiryEmail(inquiry: InquiryEmailData): Promise<Email
       diagnostic,
       recipient,
     };
-  } catch (netErr: unknown) {
-    const errMsg = netErr instanceof Error ? netErr.message : String(netErr);
-    console.error(`[DESTRUST10N Mailer] Network exception contacting Resend API: ${errMsg}`);
+  } catch {
+    console.error('[DESTRUST10N Mailer] Network exception contacting Resend API.');
     return {
       success: false,
       provider: 'resend',
-      error: `Network error: ${errMsg}`,
+      error: 'Network error while contacting the email provider.',
       diagnostic: 'Failed to connect to https://api.resend.com. Check network connectivity or Vercel outbound policies.',
       recipient,
     };

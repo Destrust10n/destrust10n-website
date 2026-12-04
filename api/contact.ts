@@ -69,6 +69,14 @@ function isDuplicateSubmission(email: string, description: string): boolean {
   return false;
 }
 
+function forgetDuplicateSubmission(email: string, description: string): void {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${email.trim().toLowerCase()}:${description.trim()}`)
+    .digest('hex');
+  recentSubmissionsCache.delete(hash);
+}
+
 // HTML Sanitization helper to neutralize Stored XSS vectors
 function sanitizeText(input: string): string {
   return input
@@ -173,19 +181,20 @@ async function checkDistributedRateLimit(clientIp: string): Promise<{ allowed: b
   return checkInMemoryRateLimit(clientIp);
 }
 
+const isLocalDevelopment = process.env.NODE_ENV !== 'production'
+  && !process.env.VERCEL
+  && !process.env.AWS_LAMBDA_FUNCTION_NAME;
+
 /**
- * Persists an inquiry across available providers:
- * 1. Primary: Supabase PostgreSQL via PostgREST
- * 2. Secondary: Firebase Firestore if configured
- * 3. Fallback: Local /tmp or server/data file + structured audit logging
+ * Persist to Supabase in production. The local JSON store is only for local
+ * development and is never used by deployed serverless functions.
  */
 async function persistInquiry(record: StoredInquiry): Promise<{ stored: boolean; provider: string }> {
   let stored = false;
-  let provider = 'audit_log';
+  let provider = 'none';
 
-  // 1. Primary Cloud Database: Supabase PostgreSQL
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)?.trim();
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
   if (supabaseUrl && supabaseKey) {
     try {
@@ -216,116 +225,42 @@ async function persistInquiry(record: StoredInquiry): Promise<{ stored: boolean;
         }),
       });
 
-      if (response.ok || response.status === 201) {
+      if (response.ok) {
         stored = true;
         provider = 'supabase_postgresql';
-        console.log(`[DESTRUST10N Storage] Persisted inquiry ${record.id} to Supabase PostgreSQL.`);
       } else {
-        const errorText = await response.text();
-        console.warn(`[DESTRUST10N Storage] Supabase returned HTTP ${response.status}: ${errorText}`);
+        console.error(`[DESTRUST10N Storage] Supabase insert failed with HTTP ${response.status}.`);
       }
-    } catch (err) {
-      console.error('[DESTRUST10N Storage] Supabase request error:', err);
+    } catch {
+      console.error('[DESTRUST10N Storage] Supabase insert request failed.');
     }
   }
 
-  // 2. Secondary: Firebase Firestore (if Supabase not active)
-  if (!stored) {
-    const firebaseProjectId = process.env.FIREBASE_PROJECT_ID?.trim();
-    const firebaseApiKey = process.env.FIREBASE_API_KEY?.trim();
-
-    if (firebaseProjectId && firebaseApiKey) {
-      try {
-        const firestoreEndpoint = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/(default)/documents/inquiries?documentId=${record.id}&key=${firebaseApiKey}`;
-        const response = await fetch(firestoreEndpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: {
-              id: { stringValue: record.id },
-              timestamp: { stringValue: record.timestamp },
-              name: { stringValue: record.name },
-              email: { stringValue: record.email },
-              projectType: { stringValue: record.projectType },
-              budget: { stringValue: record.budget },
-              description: { stringValue: record.description },
-              ipHash: { stringValue: record.ipHash },
-              userAgent: { stringValue: record.userAgent || '' },
-              status: { stringValue: record.status },
-              emailStatus: { stringValue: 'pending' },
-            },
-          }),
-        });
-
-        if (response.ok || response.status === 200) {
-          stored = true;
-          provider = 'firebase_firestore';
-          console.log(`[DESTRUST10N Storage] Persisted inquiry ${record.id} to Firebase Firestore.`);
-        } else {
-          const errText = await response.text();
-          console.warn(`[DESTRUST10N Storage] Firestore returned HTTP ${response.status}: ${errText}`);
-        }
-      } catch (err) {
-        console.error('[DESTRUST10N Storage] Firebase Firestore request error:', err);
-      }
-    }
-  }
-
-  // 3. Fallback Storage: Writable File System (/tmp in serverless or server/data in local)
-  try {
-    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-    const targetDir = isServerless
-      ? '/tmp'
-      : path.resolve(process.cwd(), 'server/data');
-
-    if (!fs.existsSync(targetDir)) {
+  if (!stored && isLocalDevelopment) {
+    try {
+      const targetDir = path.resolve(process.cwd(), 'server/data');
       fs.mkdirSync(targetDir, { recursive: true });
-    }
-
-    const filePath = path.join(targetDir, 'inquiries.json');
-    let existingList: StoredInquiry[] = [];
-
-    if (fs.existsSync(filePath)) {
-      try {
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        existingList = JSON.parse(raw);
-      } catch {
-        existingList = [];
-      }
-    }
-
-    existingList.push({
-      ...record,
-      emailStatus: 'pending',
-      emailAttempts: 0,
-      emailRecipient: 'destrust100n@gmail.com',
-    });
-    fs.writeFileSync(filePath, JSON.stringify(existingList, null, 2), 'utf-8');
-
-    if (!stored) {
+      const filePath = path.join(targetDir, 'inquiries.json');
+      const existingList: StoredInquiry[] = fs.existsSync(filePath)
+        ? JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+        : [];
+      existingList.push({
+        ...record,
+        emailStatus: 'pending',
+        emailAttempts: 0,
+        emailRecipient: 'destrust100n@gmail.com',
+      });
+      fs.writeFileSync(filePath, JSON.stringify(existingList, null, 2), 'utf-8');
       stored = true;
-      provider = isServerless ? 'serverless_tmp' : 'filesystem';
-    }
-    console.log(`[DESTRUST10N Storage] Written to ${filePath} (${existingList.length} inquiries total).`);
-  } catch (fsErr) {
-    console.warn('[DESTRUST10N Storage] File system write skipped or read-only:', fsErr);
-    if (!stored) {
-      stored = true;
-      provider = 'audit_log';
+      provider = 'filesystem';
+    } catch {
+      console.error('[DESTRUST10N Storage] Local development storage failed.');
     }
   }
 
-  // 4. Structured Audit Log (Permanently indexed in Vercel Runtime Logs)
-  console.info('[DESTRUST10N_INQUIRY_AUDIT]', JSON.stringify({
-    inquiryId: record.id,
-    timestamp: record.timestamp,
-    name: record.name,
-    email: record.email,
-    projectType: record.projectType,
-    budget: record.budget,
-    descriptionLength: record.description.length,
-    provider,
-  }));
+  if (!stored) {
+    console.error('[DESTRUST10N Storage] Inquiry was not persisted; configure Supabase and apply the inquiries migration.');
+  }
 
   return { stored, provider };
 }
@@ -335,10 +270,11 @@ async function persistInquiry(record: StoredInquiry): Promise<{ stored: boolean;
  */
 async function updateStoredEmailStatus(
   inquiryId: string,
-  result: EmailDispatchResult
+  result: EmailDispatchResult,
+  provider: string,
 ): Promise<void> {
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
-  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)?.trim();
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   const nowIso = new Date().toISOString();
 
   const emailStatus = result.success
@@ -354,10 +290,9 @@ async function updateStoredEmailStatus(
     ...(result.success && result.sentAt ? { email_sent_at: result.sentAt } : {}),
   };
 
-  // 1. Update Supabase
-  if (supabaseUrl && supabaseKey) {
+  if (provider === 'supabase_postgresql' && supabaseUrl && supabaseKey) {
     try {
-      await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/inquiries?id=eq.${inquiryId}`, {
+      const response = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/inquiries?id=eq.${encodeURIComponent(inquiryId)}`, {
         method: 'PATCH',
         headers: {
           apikey: supabaseKey,
@@ -367,33 +302,38 @@ async function updateStoredEmailStatus(
         },
         body: JSON.stringify(updatePayload),
       });
-    } catch (err) {
-      console.warn('[DESTRUST10N Storage] Failed to update email status in Supabase:', err);
+    if (!response.ok) {
+      console.error(`[DESTRUST10N Storage] Supabase email status update failed with HTTP ${response.status}.`);
+    }
+    } catch {
+    console.error('[DESTRUST10N Storage] Supabase email status update request failed.');
     }
   }
 
-  // 2. Update Local Storage / tmp
-  try {
-    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-    const targetDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'server/data');
-    const filePath = path.join(targetDir, 'inquiries.json');
-    if (fs.existsSync(filePath)) {
-      const list = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      const index = list.findIndex((i: any) => i.id === inquiryId);
-      if (index !== -1) {
-        list[index] = {
-          ...list[index],
-          emailStatus,
-          emailError: result.success ? null : (result.error || null),
-          emailAttempts: 1,
-          emailLastAttemptAt: nowIso,
-          emailRecipient: result.recipient,
-          ...(result.success && result.sentAt ? { emailSentAt: result.sentAt } : {}),
-        };
-        fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+  if (provider === 'filesystem' && isLocalDevelopment) {
+    try {
+      const targetDir = path.resolve(process.cwd(), 'server/data');
+      const filePath = path.join(targetDir, 'inquiries.json');
+      if (fs.existsSync(filePath)) {
+        const list = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        const index = list.findIndex((i: any) => i.id === inquiryId);
+        if (index !== -1) {
+          list[index] = {
+            ...list[index],
+            emailStatus,
+            emailError: result.success ? null : (result.error || null),
+            emailAttempts: 1,
+            emailLastAttemptAt: nowIso,
+            emailRecipient: result.recipient,
+            ...(result.success && result.sentAt ? { emailSentAt: result.sentAt } : {}),
+          };
+          fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf-8');
+        }
       }
+    } catch {
+      console.error('[DESTRUST10N Storage] Local email status update failed.');
     }
-  } catch {}
+  }
 }
 
 /**
@@ -557,9 +497,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const storageResult = await persistInquiry(inquiryRecord);
 
     if (!storageResult.stored) {
+      forgetDuplicateSubmission(cleanEmail, cleanDescription);
       res.status(500).json({
         success: false,
-        message: 'Unable to save your inquiry to persistent storage at this moment. Please reach out to us at destrust100n@gmail.com.',
+        message: isLocalDevelopment && !process.env.SUPABASE_URL?.trim()
+          ? 'Local inquiry storage is unavailable. Check that the project can write to server/data/inquiries.json, or configure Supabase with SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.'
+          : 'Your inquiry was not saved. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY and apply supabase/migrations/20261109000000_create_inquiries_table.sql before submitting again. Your form details are still available to retry.',
       });
       return;
     }
@@ -576,12 +519,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     });
 
     // 14. STEP 3: Record Email Delivery Outcome in Database
-    await updateStoredEmailStatus(inquiryRecord.id, emailDispatch);
+    await updateStoredEmailStatus(inquiryRecord.id, emailDispatch, storageResult.provider);
 
     // 15. Formulate Transparent Response
     const responseMessage = emailDispatch.success
-      ? 'Your project inquiry has been securely received by DESTRUST10N and alert sent to studio inbox.'
-      : 'Your project inquiry has been securely received and recorded by DESTRUST10N. (Studio alert is queued).';
+      ? 'Your project inquiry was saved to the admin inbox and a studio alert email was sent.'
+      : 'Your project inquiry was saved to the admin inbox, but the studio alert email was not sent. No email retry is queued.';
 
     res.status(200).json({
       success: true,
@@ -600,7 +543,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       }),
     });
   } catch (error) {
-    console.error('[DESTRUST10N API] Unexpected error handling contact submission:', error);
+    console.error('[DESTRUST10N API] Unexpected error handling contact submission.');
     res.status(500).json({
       success: false,
       message: 'A secure server error occurred while processing your inquiry. Please retry.',
