@@ -140,6 +140,11 @@ npm run dev:vite
 
 Production contact submissions and the admin inbox require Supabase. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as server-side environment variables in Vercel Project Settings (and in `.env` for local server development). Never expose the service-role key through a `VITE_` variable or client-side code.
 
-Apply [`supabase/migrations/20261109000000_create_inquiries_table.sql`](supabase/migrations/20261109000000_create_inquiries_table.sql) to the Supabase project before deploying. It creates the inquiries table and its access policies. Admin access also requires `ADMIN_SECRET_KEY` to be a randomly generated secret with at least 32 characters. Without the database credentials or migration, submissions are rejected with an actionable error and remain in the form for retry; production never treats logs or temporary files as saved inquiries.
+Apply these migrations to the same Supabase project, in order, before deploying:
+
+1. [`supabase/migrations/20261109000000_create_inquiries_table.sql`](supabase/migrations/20261109000000_create_inquiries_table.sql) creates the inquiries table and its row-level security policy.
+2. [`supabase/migrations/20261204000000_grant_service_role_table_access.sql`](supabase/migrations/20261204000000_grant_service_role_table_access.sql) grants the server-side service role the table privileges required by the contact API and admin inbox. RLS policies do not grant SQL table privileges by themselves.
+
+Admin access also requires `ADMIN_SECRET_KEY` to be a randomly generated secret with at least 32 characters. Without the database credentials or migration, submissions are rejected with an actionable error and remain in the form for retry; production never treats logs or temporary files as saved inquiries.
 
 `RESEND_API_KEY` is optional and enables immediate studio alert emails. Configure `RESEND_FROM_EMAIL` with a verified sender when needed. Email delivery is best-effort and synchronous; an alert that cannot be sent is marked as failed or skipped, and is not placed in a queue.
